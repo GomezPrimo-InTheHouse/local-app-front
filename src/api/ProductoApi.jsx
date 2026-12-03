@@ -189,18 +189,13 @@ export const deleteProducto = async (id) => {
   return data;
 };
 
+// Usa la instancia de axios de la app: envía el token y lo renueva si venció
 export const buscarProductos = async (nombre) => {
   try {
-    const res = await fetch(
-      `${API_URL}/buscar?nombre=${encodeURIComponent(nombre)}`
-    );
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.error || "Error buscando productos");
-    }
-    return data.data; // array de productos
+    const { data } = await axios.get(`${API_URL}/buscar`, { params: { nombre } });
+    return data?.data ?? []; // array de productos
   } catch (err) {
-    console.error("Error en buscarProductos:", err.message);
+    console.error("Error en buscarProductos:", err?.response?.data?.error || err.message);
     return [];
   }
 };

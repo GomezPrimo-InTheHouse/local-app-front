@@ -1,5 +1,6 @@
 // src/api/CategoriaProductoApi.jsx
-import axios from "axios";
+// Instancia de la app: envía el token de sesión y lo renueva si venció
+import axios from "./Axios";
 
 const API_URL = import.meta.env.VITE_API_URL_BACKEND + "/categoria-producto";
 
