@@ -15,26 +15,8 @@ import FiltroPeriodo           from "../components/Equipo/FiltroPeriodo.jsx";
 import AvisoWhatsappModal      from "../components/Equipo/AvisoWhatsappModal.jsx";
 import { getClienteById }      from "../api/ClienteApi";
 import useAuth                 from "../hooks/UseAuth.jsx";
+import usePreferenciaBool      from "../hooks/usePreferenciaBool.jsx";
 
-// Preferencias de vista que se recuerdan en este navegador
-const usePreferenciaBool = (clave, inicial = false) => {
-  const [valor, setValor] = useState(() => {
-    try {
-      const v = localStorage.getItem(clave);
-      return v === null ? inicial : v === "1";
-    } catch {
-      return inicial;
-    }
-  });
-  const toggle = useCallback(() => {
-    setValor((prev) => {
-      const nuevo = !prev;
-      try { localStorage.setItem(clave, nuevo ? "1" : "0"); } catch { /* sin almacenamiento */ }
-      return nuevo;
-    });
-  }, [clave]);
-  return [valor, toggle];
-};
 
 const formatPrice = (p) =>
   Number(p || 0).toLocaleString("es-AR", { minimumFractionDigits: 0, maximumFractionDigits: 0 });

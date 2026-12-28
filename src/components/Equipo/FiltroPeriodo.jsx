@@ -12,7 +12,7 @@ const ATAJOS = [
   { id: "rango",      label: "Rango" },
 ];
 
-const FiltroPeriodo = ({ periodo, setPeriodo, rango, cantidad }) => {
+const FiltroPeriodo = ({ periodo, setPeriodo, rango, cantidad, titulo = "📅 Período de ingreso", unidad = ["equipo", "equipos"] }) => {
   const set = (cambios) => setPeriodo((p) => ({ ...p, ...cambios }));
 
   const chip = (activo) =>
@@ -27,10 +27,10 @@ const FiltroPeriodo = ({ periodo, setPeriodo, rango, cantidad }) => {
   return (
     <section className="rounded-2xl border border-white/10 bg-neutral-800/40 p-3 sm:p-4 space-y-3">
       <div className="flex items-center justify-between gap-2">
-        <h4 className="text-sm font-semibold text-neutral-200">📅 Período de ingreso</h4>
+        <h4 className="text-sm font-semibold text-neutral-200">{titulo}</h4>
         {periodo.modo !== "todos" && (
           <span className="text-xs text-emerald-300">
-            {rango?.etiqueta} · {cantidad} equipo{cantidad === 1 ? "" : "s"}
+            {rango?.etiqueta} · {cantidad} {cantidad === 1 ? unidad[0] : unidad[1]}
           </span>
         )}
       </div>

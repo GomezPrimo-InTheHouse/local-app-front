@@ -464,14 +464,14 @@
 //       </aside>
 
 //       {/* Main Content Area */}
-//       <main className="flex-1 overflow-y-auto p-4 md:p-8 space-y-8">
+//       <main className="flex-1 min-w-0 overflow-y-auto p-4 md:p-8 space-y-8">
 //         {/* Header móvil y Desktop Title */}
 //         <header className="flex flex-col md:flex-row md:items-center md:justify-between space-y-4 md:space-y-0">
 //           <h1 className="text-3xl font-extrabold text-white">
 //             Gestión de Ventas
 //           </h1>
 //           {/* Header móvil actions */}
-//           <div className="lg:hidden flex gap-3">
+//           <div className="lg:hidden flex flex-wrap gap-3">
 //             <button
 //               onClick={() => navigate("/")}
 //               className="flex items-center gap-1 px-3 py-2 bg-neutral-800 hover:bg-neutral-700 rounded-lg text-sm text-gray-300 border border-neutral-700"
@@ -730,13 +730,16 @@
 // export default VentasPage;
 
 
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useCallback } from "react";
 import { useNavigate } from "react-router-dom";
 import VentasModal from "../components/Ventas/VentasModal.jsx";
 import VentasModalWebShop from "../components/Ventas/VentasModalWebShop.jsx";
 import HistorialPagosVentasModal from "../components/Pagos/HistorialPagosVentasModal.jsx";
 import BuscadorComponent from "../components/General/BuscadorComponent.jsx";
 import useAuth from "../hooks/UseAuth.jsx";
+import usePreferenciaBool from "../hooks/usePreferenciaBool.jsx";
+import FiltroPeriodo from "../components/Equipo/FiltroPeriodo.jsx";
+import { pad, periodoInicial, calcularRango, enRango } from "../utils/Periodo.jsx";
 import Swal from "sweetalert2";
 import "sweetalert2/dist/sweetalert2.css";
 import {
@@ -851,6 +854,25 @@ const IconUsers = () => (
   </svg>
 );
 
+
+// Ventas canceladas (28) e inactivas (20) se listan, pero no suman en los resúmenes
+const ESTADOS_SIN_RESUMEN = [20, 28];
+const cuentaEnResumen = (venta) => !ESTADOS_SIN_RESUMEN.includes(Number(venta?.estado_id));
+
+// Fecha de la venta como "YYYY-MM-DD" en hora de Argentina.
+// venta.fecha se guarda en UTC; si viene a las 00:00:00 exactas es una fecha cargada a mano
+// (sin hora) y se toma tal cual, para no correrla al día anterior.
+const fechaKeyVenta = (venta) => {
+  const raw = venta?.fecha ? String(venta.fecha) : "";
+  const m = raw.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?/);
+  if (!m) return null;
+  const [, y, mo, d, hh = "00", mi = "00", ss = "00"] = m;
+  if (hh === "00" && mi === "00" && ss === "00") return `${y}-${mo}-${d}`;
+  const utc = new Date(Date.UTC(+y, +mo - 1, +d, +hh, +mi, +ss));
+  const local = new Date(utc.getTime() - 3 * 60 * 60 * 1000); // Argentina: UTC-3, sin horario de verano
+  return `${local.getUTCFullYear()}-${pad(local.getUTCMonth() + 1)}-${pad(local.getUTCDate())}`;
+};
+
 const VentasPage = () => {
   const { esAdmin } = useAuth(); // resúmenes y balances: solo admin
   const navigate = useNavigate();
@@ -869,6 +891,12 @@ const VentasPage = () => {
 
   const [filtroClienteId, setFiltroClienteId] = useState(null);
   const [filtroCanal, setFiltroCanal] = useState("todos");
+  const [periodo, setPeriodo] = useState(periodoInicial);
+  const rangoPeriodo = useMemo(() => calcularRango(periodo), [periodo]);
+  const hayPeriodo = Boolean(rangoPeriodo);
+  // Misma lógica que Equipos: se recuerdan en este navegador
+  const [montosOcultos, toggleMontos] = usePreferenciaBool("jg_ventas_montos_ocultos");
+  const [resumenOculto, toggleResumen] = usePreferenciaBool("jg_ventas_resumen_oculto");
   const [loading, setLoading] = useState(true);
 
   // --- Funciones de Lógica NO MODIFICADAS ---
@@ -1085,11 +1113,21 @@ const VentasPage = () => {
     });
   };
 
+  // venta.fecha viene en UTC sin "Z": se muestra en hora de Argentina.
+  // Las fechas cargadas sin hora (00:00:00) se muestran solo con el día.
   const formatDate = (dateString) => {
     if (!dateString) return "Fecha no disponible";
-    const formattedDate = new Date(dateString);
+    const raw = String(dateString);
+    const soloFecha = /^\d{4}-\d{2}-\d{2}([T ]00:00(:00(\.0+)?)?)?$/.test(raw);
+    if (soloFecha) {
+      const [y, m, d] = raw.slice(0, 10).split("-").map(Number);
+      return new Date(y, m - 1, d).toLocaleDateString("es-AR", { year: "numeric", month: "short", day: "numeric" });
+    }
+    const conZona = /[zZ]|[+-]\d{2}:?\d{2}$/.test(raw);
+    const formattedDate = new Date(conZona ? raw : raw.replace(" ", "T") + "Z");
     if (isNaN(formattedDate.getTime())) return "Fecha no válida";
-    return formattedDate.toLocaleDateString("es-AR", {
+    return formattedDate.toLocaleString("es-AR", {
+      timeZone: "America/Argentina/Buenos_Aires",
       year: "numeric",
       month: "short",
       day: "numeric",
@@ -1105,26 +1143,39 @@ const VentasPage = () => {
     });
 
   // --- Memos de Lógica NO MODIFICADOS (Ajustado ventasAgrupadasPorMes) ---
-  const ventasFiltradas = useMemo(() => {
-    if (!filtroClienteId) return ventas;
-    return ventas.filter(
-      (venta) => Number(getClienteId(venta)) === Number(filtroClienteId)
-    );
-  }, [ventas, filtroClienteId]);
+  // Costo de una venta según el costo cargado en cada producto
+  const costoPorProducto = useMemo(() => {
+    const m = new Map();
+    productos.forEach((p) => m.set(p.id, Number(p.costo) || 0));
+    return m;
+  }, [productos]);
+  const costoDeVenta = useCallback(
+    (venta) => (venta.detalle_venta || []).reduce(
+      (acc, det) => acc + (Number(det.cantidad) || 0) * (costoPorProducto.get(det.producto_id) ?? 0), 0),
+    [costoPorProducto]
+  );
 
-  const totalBalanceGeneral = useMemo(() => {
-    return ventas.reduce((acc, venta) => {
-      const totalVenta = parseFloat(venta.total) || 0;
-      const costoVenta = (venta.detalle_venta || []).reduce((costoAcc, det) => {
-        const cantidad = Number(det.cantidad) || 0;
-        const productoInfo = productos.find((p) => p.id === det.producto_id); // Buscar info del producto
-        const costoUnitario = productoInfo ? Number(productoInfo.costo) || 0 : 0;
-        return costoAcc + cantidad * costoUnitario;
-      }, 0);
-      const balanceVenta = totalVenta - costoVenta;
-      return acc + balanceVenta;
-    }, 0);
-  }, [ventas, productos]); // Agregamos 'productos' como dependencia
+  const ventasFiltradas = useMemo(() => {
+    let lista = ventas;
+    if (filtroClienteId) {
+      lista = lista.filter((venta) => Number(getClienteId(venta)) === Number(filtroClienteId));
+    }
+    if (rangoPeriodo) lista = lista.filter((venta) => enRango(fechaKeyVenta(venta), rangoPeriodo));
+    return lista;
+  }, [ventas, filtroClienteId, rangoPeriodo]);
+
+  // Balance de una lista de ventas: solo cuentan las que suman al resumen (no canceladas/inactivas)
+  const balanceDe = useCallback(
+    (lista) => lista.reduce(
+      (acc, v) => (cuentaEnResumen(v) ? acc + ((parseFloat(v.total) || 0) - costoDeVenta(v)) : acc), 0),
+    [costoDeVenta]
+  );
+  const totalBalanceGeneral = useMemo(() => balanceDe(ventas), [ventas, balanceDe]);
+  const totalBalancePeriodo = useMemo(() => balanceDe(ventasFiltradas), [ventasFiltradas, balanceDe]);
+  const balanceArriba = hayPeriodo ? totalBalancePeriodo : totalBalanceGeneral;
+
+  // Monto o asteriscos, según "Ocultar montos"
+  const monto = (n, prefijo = "$") => (montosOcultos ? "****" : `${prefijo}${formatPrice(n)}`);
 
 
 
@@ -1134,18 +1185,13 @@ const VentasPage = () => {
    */
   const balanceMensual = useMemo(() => {
     const grupos = ventasFiltradas.reduce((grupos, venta) => {
-      const fechaStr = venta.fecha;
+      const fechaStr = fechaKeyVenta(venta); // "YYYY-MM-DD" en hora de Argentina
       let key = "Sin fecha";
 
-      // 1. Cálculo de Totales y Costo para la Venta
-      const totalVenta = parseFloat(venta.total) || 0;
-      const costoVenta = (venta.detalle_venta || []).reduce((costoAcc, det) => {
-        const cantidad = Number(det.cantidad) || 0;
-        // Importante: encontrar el costo del producto para la resta
-        const productoInfo = productos.find((p) => p.id === det.producto_id);
-        const costoUnitario = productoInfo ? Number(productoInfo.costo) || 0 : 0;
-        return costoAcc + cantidad * costoUnitario;
-      }, 0);
+      // 1. Totales de la venta (las canceladas/inactivas se listan pero no suman)
+      const cuenta = cuentaEnResumen(venta);
+      const totalVenta = cuenta ? parseFloat(venta.total) || 0 : 0;
+      const costoVenta = cuenta ? costoDeVenta(venta) : 0;
       const balanceVenta = totalVenta - costoVenta;
 
       // 2. Lógica de Agrupación (YYYY-MM)
@@ -1206,7 +1252,7 @@ const VentasPage = () => {
       if (keyB === "Sin fecha") return -1;
       return keyB.localeCompare(keyA);
     });
-  }, [ventasFiltradas, productos]);
+  }, [ventasFiltradas, costoDeVenta]);
 
   // Mantenemos la variable 'ventasAgrupadasPorMes' con el contenido anterior para no romper la UI de abajo
   // La reasignamos usando la nueva variable 'balanceMensual' (aunque se llamaba así en el código original)
@@ -1240,14 +1286,14 @@ const VentasPage = () => {
       </aside>
 
       {/* Main Content Area */}
-      <main className="flex-1 overflow-y-auto p-4 md:p-8 space-y-8">
+      <main className="flex-1 min-w-0 overflow-y-auto p-4 md:p-8 space-y-8">
         {/* Header móvil y Desktop Title */}
         <header className="flex flex-col md:flex-row md:items-center md:justify-between space-y-4 md:space-y-0">
           <h1 className="text-3xl font-extrabold text-white">
             Gestión de Ventas
           </h1>
           {/* Header móvil actions */}
-          <div className="lg:hidden flex gap-3">
+          <div className="lg:hidden flex flex-wrap gap-3">
             <button
               onClick={() => navigate("/")}
               className="flex items-center gap-1 px-3 py-2 bg-neutral-800 hover:bg-neutral-700 rounded-lg text-sm text-gray-300 border border-neutral-700"
@@ -1294,24 +1340,45 @@ const VentasPage = () => {
               </button>
             ))}
           </div>
+
+          <FiltroPeriodo
+            periodo={periodo}
+            setPeriodo={setPeriodo}
+            rango={rangoPeriodo}
+            cantidad={ventasFiltradas.length}
+            titulo="📅 Período de la venta"
+            unidad={["venta", "ventas"]}
+          />
         </div>
 
         {/* Card de Balance Neto General */}
         {esAdmin && (
         <div className="p-5 bg-neutral-900 border border-neutral-800 rounded-xl shadow-lg transition duration-200">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
               <span className="p-3 bg-purple-600/20 rounded-full text-purple-400">
                 <IconMoney />
               </span>
               <span className="text-sm font-medium text-gray-300">
-                Balance Neto TOTAL (Ventas - Costos)
+                {hayPeriodo ? `Balance del PERÍODO (${rangoPeriodo.etiqueta})` : "Balance Neto TOTAL (Ventas - Costos)"}
               </span>
             </div>
-            <span className="text-2xl font-bold text-emerald-400 tracking-tight">
-              ${formatPrice(totalBalanceGeneral)}
-            </span>
+            <div className="flex flex-wrap items-center gap-3 ml-auto">
+              <span className={`text-2xl font-bold tracking-tight ${balanceArriba >= 0 ? "text-emerald-400" : "text-red-400"}`}>
+                {monto(balanceArriba)}
+              </span>
+              <button
+                type="button"
+                onClick={toggleMontos}
+                className="px-3 py-1.5 rounded-lg bg-neutral-800/70 hover:bg-neutral-800 border border-white/10 text-xs sm:text-sm transition-colors"
+              >
+                {montosOcultos ? "👁 Mostrar montos" : "🙈 Ocultar montos"}
+              </button>
+            </div>
           </div>
+          <p className="mt-2 text-xs text-neutral-500">
+            Solo suman las ventas activas y pendientes de pago (no las canceladas ni inactivas).
+          </p>
         </div>
         )}
 
@@ -1320,9 +1387,20 @@ const VentasPage = () => {
         {/* ------------------------------------------------------------- */}
         {esAdmin && ventasAgrupadasPorMes.length > 0 && (
           <div className="pt-4">
-            <h2 className="text-xl font-semibold text-white mb-4">
-              Resumen de Balance por Mes
-            </h2>
+            <div className={`flex items-center justify-between gap-2 ${resumenOculto ? "" : "mb-4"}`}>
+              <h2 className="text-xl font-semibold text-white">
+                Resumen de Balance por Mes
+                {resumenOculto && <span className="ml-2 text-xs font-normal text-neutral-500">(oculto)</span>}
+              </h2>
+              <button
+                type="button"
+                onClick={toggleResumen}
+                className="px-3 py-1.5 rounded-lg bg-neutral-800/70 hover:bg-neutral-800 border border-white/10 text-xs transition-colors"
+              >
+                {resumenOculto ? "▸ Mostrar resumen" : "▾ Ocultar resumen"}
+              </button>
+            </div>
+            {!resumenOculto && (
             <div className="bg-neutral-900 border border-neutral-800 rounded-xl overflow-x-auto shadow-lg">
               <table className="min-w-full divide-y divide-neutral-800">
                 <thead className="bg-neutral-800/80">
@@ -1348,22 +1426,23 @@ const VentasPage = () => {
                         {data.label}
                       </td>
                       <td className="px-6 py-4 whitespace-nowrap text-sm text-right text-green-300">
-                        ${formatPrice(data.totalVentas)}
+                        {monto(data.totalVentas)}
                       </td>
                       <td className="px-6 py-4 whitespace-nowrap text-sm text-right text-red-300">
-                        -${formatPrice(data.totalCosto)}
+                        {monto(data.totalCosto, "-$")}
                       </td>
                       <td
                         className={`px-6 py-4 whitespace-nowrap text-sm font-semibold text-right ${data.balance >= 0 ? "text-emerald-400" : "text-red-400"
                           }`}
                       >
-                        ${formatPrice(data.balance)}
+                        {monto(data.balance)}
                       </td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
+            )}
           </div>
         )}
 
@@ -1400,7 +1479,7 @@ const VentasPage = () => {
                     <div className="pb-3 border-b border-neutral-800 mb-6 flex justify-between items-end">
                       <div>
                         <h2 className="text-xl font-extrabold text-white capitalize">
-                          {mes}
+                          {data.label || mes}
                         </h2>
                         <p className="text-sm text-gray-500">
                           {ventasMes.length} ventas registradas este mes.
@@ -1417,7 +1496,7 @@ const VentasPage = () => {
                           className={`text-2xl font-extrabold tracking-tight ${balanceMes >= 0 ? "text-emerald-400" : "text-red-400"
                             }`}
                         >
-                          ${formatPrice(balanceMes)}
+                          {monto(balanceMes)}
                         </span>
                       </div>
                       )}
@@ -1479,6 +1558,7 @@ const VentasPage = () => {
                               </div>
 
                               {/* ✅ Badge de Estado de Saldo (Feedback Visual) */}
+                              <div className="flex flex-col items-end gap-1 shrink-0">
                               <div
                                 className={`px-3 py-1 rounded-full text-xs font-bold whitespace-nowrap ${saldoPendiente
                                     ? "bg-red-600/20 text-red-400 border border-red-600/50"
@@ -1486,6 +1566,15 @@ const VentasPage = () => {
                                   }`}
                               >
                                 {saldoPendiente ? "PENDIENTE" : "SALDADA"}
+                              </div>
+                              {!cuentaEnResumen(venta) && (
+                                <div
+                                  className="px-3 py-1 rounded-full text-xs font-bold whitespace-nowrap bg-neutral-700/40 text-neutral-300 border border-neutral-600"
+                                  title="No suma en los balances"
+                                >
+                                  {Number(venta.estado_id) === 28 ? "CANCELADA" : "INACTIVA"}
+                                </div>
+                              )}
                               </div>
                             </div>
 
